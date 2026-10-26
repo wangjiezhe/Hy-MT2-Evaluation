@@ -392,8 +392,12 @@ docker run --gpus all -it --rm \
 - Nailong模型遇到连续拟声词在长文本（>2k）经常退化，陷入死循环。
 
 官方API（Index-Translate-35B-A3B）：
-- `max_tokens=4096`，因此不能翻译长文本。
+- ~~`max_tokens=4096`~~，因此不能翻译长文本。
+  + ~~现在改为`output_tokens=2048`了。~~
+  + 现在更长了，是`output_tokens=4096`了，但是速度只有40了。
 - 速度 ≈120 tokens/s
+- 即使是这么大的模型也改不了遇到连续拟声词退化的情况，猜测是底模的原因。
+  + 另外，系统提示词也很重要。有时使用Index的提示词就不行，但是使用Hy的提示词就没有问题。
 
 
 ## PPL
