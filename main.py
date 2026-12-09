@@ -1,3 +1,5 @@
+import time
+
 from datasets import load_dataset
 from llama_cpp import GGML_TYPE_F16, GGML_TYPE_Q4_0, GGML_TYPE_Q8_0, Llama
 from openai import OpenAI
@@ -5,11 +7,11 @@ from sacrebleu import corpus_bleu, corpus_chrf
 from tqdm import tqdm
 
 MODEL_PATH = {
-    "1.8B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT2-1.8B-GGUF/Hy-MT2-1.8B-Q8_0.gguf",
-    "7B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT2-7B-GGUF/Hy-MT2-7B-Q4_K_M.gguf",
+    "1.8B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT3-1.8B-GGUF/Hy-MT3-1.8B-Q8_0.gguf",
+    "7B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT3-7B-GGUF/Hy-MT3-7B-Q4_K_M.gguf",
 }
 
-MODEL_NAME = {"1.8B": "Hy-MT2-1.8B:Q8_0", "7B": "Hy-MT2-7B:Q4_K_M"}
+MODEL_NAME = {"1.8B": "Hy-MT3-1.8B:Q8_0", "7B": "Hy-MT3-7B:Q4_K_M"}
 
 TYPE_KV = {"F16": GGML_TYPE_F16, "Q8_0": GGML_TYPE_Q8_0, "Q4_0": GGML_TYPE_Q4_0}
 
@@ -17,6 +19,7 @@ USER_PROMPT = """Translate the following text into Chinese.
 Note that you should **only output the translated result without any additional explanation**:
 
 """
+ZH_PROMPT = "将以下文本翻译为中文，注意**只需要输出翻译后的结果，不要额外解释**：\n"
 
 
 class LlamaModel:
@@ -66,7 +69,7 @@ class LlamaModel:
         response = self.llm.create_chat_completion_openai_v1(
             messages=message,
             temperature=0.7,
-            top_p=0.8,
+            top_p=0.6,
             top_k=20,
             repeat_penalty=1.05,
         )
@@ -77,6 +80,9 @@ def load_wmt24pp():
     ds = load_dataset("google/wmt24pp", name="en-zh_CN", split="train")
     sources = [item["source"] for item in ds if not item["is_bad_source"]]
     targets = [[item["target"]] for item in ds if not item["is_bad_source"]]
+    if __debug__:
+        sources = sources[545:555]
+        targets = targets[545:555]
     return sources, targets
 
 
@@ -87,11 +93,22 @@ def evaluate_llama():
     for quant in ["1.8B", "7B"]:
         for cache_type in ["F16", "Q8_0", "Q4_0"]:
             with LlamaModel(MODEL_PATH[quant], TYPE_KV[cache_type]) as model:
+                start_time = time.perf_counter()
                 # predictions = [model.translate(source) for source in tqdm(sources)]
-                predictions = [model.translate_v1(source) for source in tqdm(sources)]
+                predictions = [
+                    model.translate_v1(source, system_prompt=True)
+                    for source in tqdm(sources)
+                ]
+                elapsed_time = time.perf_counter() - start_time
+                minutes, seconds = divmod(round(elapsed_time), 60)
+
                 bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
                 chrf_score = corpus_chrf(predictions, targets, word_order=2)
-                score = f"{MODEL_NAME[quant]}\t{cache_type}\t{bleu_score}\t{chrf_score}"
+                score = (
+                    f"| {MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
+                    f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
+                    f" {minutes:02d}:{seconds:02d} |"
+                )
                 print(score)
                 eng_scores += f"{score}\n"
 
@@ -104,14 +121,13 @@ def evaluate2_llama():
     eng_scores = ""
 
     quant = "7B"
-    zh_prompt = "将以下文本翻译为中文，注意**只需要输出翻译后的结果，不要额外解释**：\n"
 
     for use_system in [False, True]:
         for cache_type in ["F16", "Q8_0", "Q4_0"]:
             with LlamaModel(MODEL_PATH[quant], TYPE_KV[cache_type]) as model:
                 predictions = [
                     model.translate_v1(
-                        source, prompt=zh_prompt, system_prompt=use_system
+                        source, prompt=ZH_PROMPT, system_prompt=use_system
                     )
                     for source in tqdm(sources)
                 ]
@@ -155,7 +171,7 @@ def evaluate_vllm():
 
     for source in tqdm(sources):
         response = client.chat.completions.create(
-            model="tencent/Hy-MT2-1.8B",
+            model="tencent/Hy-MT3-1.8B",
             messages=[
                 # {"role": "user", "content": USER_PROMPT + source},
                 {"role": "system", "content": USER_PROMPT},
@@ -166,7 +182,7 @@ def evaluate_vllm():
 
     bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
     chrf_score = corpus_chrf(predictions, targets, word_order=2)
-    print(f"tencent/Hy-MT2-1.8B\t{bleu_score}\t{chrf_score}")
+    print(f"tencent/Hy-MT3-1.8B\t{bleu_score}\t{chrf_score}")
 
 
 def evaluate_gemma4():
@@ -211,7 +227,7 @@ def evaluate4_llama():
     try:
         for source in tqdm(sources):
             response = client.chat.completions.create(
-                model="tencent/Hy-MT2-30B-A3B-GGUF",
+                model="tencent/Hy-MT3-30B-A3B-GGUF",
                 messages=[
                     {"role": "user", "content": USER_PROMPT + source},
                     # {"role": "system", "content": USER_PROMPT},
@@ -226,7 +242,48 @@ def evaluate4_llama():
         targets = targets[: len(predictions)]
         bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
         chrf_score = corpus_chrf(predictions, targets, word_order=2)
-        print(f"tencent/Hy-MT2-30B-A3B-GGUF\t{bleu_score}\t{chrf_score}")
+        print(f"tencent/Hy-MT3-30B-A3B-GGUF\t{bleu_score}\t{chrf_score}")
+
+
+def evaluate5_llama():
+    sources, targets = load_wmt24pp()
+    eng_scores = ""
+
+    quant = "1.8B"
+    # cache_type = "F16"
+    # use_system = True
+    prompt = (
+        "Translate the following text into Chinese. "
+        "Note that you should **only output the translated result without any additional explanation**:\n"
+    )
+
+    for use_system in [False, True]:
+        for cache_type in ["F16", "Q8_0", "Q4_0"]:
+            with LlamaModel(MODEL_PATH[quant], TYPE_KV[cache_type]) as model:
+                start_time = time.perf_counter()
+                predictions = [
+                    model.translate_v1(source, system_prompt=use_system, prompt=prompt)
+                    for source in tqdm(sources)
+                ]
+                elapsed_time = time.perf_counter() - start_time
+                minutes, seconds = divmod(round(elapsed_time), 60)
+                if __debug__:
+                    for source, pred in zip(sources, predictions):
+                        print(source)
+                        print(pred)
+                        print()
+                bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
+                chrf_score = corpus_chrf(predictions, targets, word_order=2)
+                score = (
+                    f"| {MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
+                    f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
+                    f" {minutes:02d}:{seconds:02d} |"
+                )
+                print(score)
+                eng_scores += f"{score}\n"
+
+    print("\nTranslate from English to Chinese:")
+    print(eng_scores)
 
 
 if __name__ == "__main__":
@@ -235,4 +292,5 @@ if __name__ == "__main__":
     # evaluate2_llama()
     # evaluate3_llama()
     # evaluate_gemma4()
-    evaluate4_llama()
+    # evaluate4_llama()
+    evaluate5_llama()

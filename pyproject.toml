@@ -11,6 +11,7 @@ dependencies = [
     "sacrebleu[ja]>=2.6.0",
     "tqdm>=4.67.3",
     "types-tqdm>=4.67.3.20260518",
+    "xllamacpp>=2026.12.13007",
 ]
 
 [dependency-groups]
@@ -25,9 +26,18 @@ name = "llama-cpp-python-cu124"
 url = "https://abetlen.github.io/llama-cpp-python/whl/cu124"
 explicit = true
 
+[[tool.uv.index]]
+name = "xllamacpp-cu128"
+url = "https://xorbitsai.github.io/xllamacpp/whl/cu128"
+explicit = true
+
 [tool.uv.sources]
 llama-cpp-python = { index = "llama-cpp-python-cu124" }
+xllamacpp = { index = "xllamacpp-cu128" }
 
 [[tool.mypy.overrides]]
-module = "datasets"
+module = ["datasets", "xllamacpp"]
 ignore_missing_imports = true
+
+[tool.ruff.lint]
+external = ["F841"]

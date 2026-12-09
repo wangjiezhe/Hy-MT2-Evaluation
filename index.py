@@ -228,7 +228,7 @@ def evaluate_lmstudio(model, parallel=4, system_prompt=ZH_PROMPT):
         "http://localhost:1234/v1",
         parallel,
         repetition_penalty=1.1,
-        system_prompt=ZH_PROMPT,
+        system_prompt=system_prompt,
     )
 
 
