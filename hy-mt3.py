@@ -1,22 +1,32 @@
 import gc
+import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 
 import xllamacpp as xlc
 from datasets import load_dataset
+from openai import OpenAI, omit
 from sacrebleu import corpus_bleu, corpus_chrf
+from tqdm import tqdm
+
+_local = threading.local()
+
+LM_MODEL_PATH = "/mnt/c/Users/wangjiezhe/.lmstudio/models"
 
 HY_MT2_MODEL_PATH = {
-    "1.8B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT2-1.8B-GGUF/Hy-MT2-1.8B-Q8_0.gguf",
-    "7B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT2-7B-GGUF/Hy-MT2-7B-Q4_K_M.gguf",
+    "1.8B": f"{LM_MODEL_PATH}/tencent/Hy-MT2-1.8B-GGUF/Hy-MT2-1.8B-Q8_0.gguf",
+    "7B": f"{LM_MODEL_PATH}/tencent/Hy-MT2-7B-GGUF/Hy-MT2-7B-Q4_K_M.gguf",
+    "30B": f"{LM_MODEL_PATH}/tencent/Hy-MT2-30B-A3B-GGUF/Hy-MT2-30B-A3B-Q4_K_M.gguf",
 }
 
 HY_MT2_MODEL_NAME = {"1.8B": "Hy-MT2-1.8B:Q8_0", "7B": "Hy-MT2-7B:Q4_K_M"}
 
 HY_MT3_MODEL_PATH = {
-    "1.8B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT3-1.8B-GGUF/Hy-MT3-1.8B-Q8_0.gguf",
-    "7B": "/mnt/c/Users/wangjiezhe/.lmstudio/models/tencent/Hy-MT3-7B-GGUF/Hy-MT3-7B-Q4_K_M.gguf",
+    "1.8B": f"{LM_MODEL_PATH}/tencent/Hy-MT3-1.8B-GGUF/Hy-MT3-1.8B-Q8_0.gguf",
+    "7B": f"{LM_MODEL_PATH}/tencent/Hy-MT3-7B-GGUF/Hy-MT3-7B-Q4_K_M.gguf",
+    "30B": f"{LM_MODEL_PATH}/tencent/Hy-MT3-30B-A3B-GGUF/Hy-MT3-30B-A3B-Q4_K_M.gguf",
 }
 
 HY_MT3_MODEL_NAME = {"1.8B": "Hy-MT3-1.8B:Q8_0", "7B": "Hy-MT3-7B:Q4_K_M"}
@@ -33,6 +43,11 @@ PROMPTS = {
         "Note that you should **only output the translated result without any additional explanation**:\n"
     ),
     "zh": "将以下文本翻译为中文，注意**只需要输出翻译后的结果，不要额外解释**：\n",
+}
+
+SIMPLE_PROMPTS = {
+    "en": "Translate the following text into Chinese:\n",
+    "zh": "将以下文本翻译为中文：\n",
 }
 
 
@@ -77,7 +92,7 @@ class LlamaModel:
         # Sampling parameters
         params.sampling.temp = 0.7
         params.sampling.top_k = 20
-        params.sampling.top_p = 0.6
+        params.sampling.top_p = 0.8
         params.sampling.penalty_repeat = 1.05
         params.sampling.seed = 42
 
@@ -122,7 +137,7 @@ def evaluate():
     parallel = 8
     for quant in ["1.8B", "7B"]:
         for lang in ["en", "zh"]:
-            for seperate in [False, True]:
+            for system_prompt in [False, True]:
                 for cache_type in ["F16", "Q8_0", "Q4_0"]:
                     with LlamaModel(
                         HY_MT3_MODEL_PATH[quant], TYPE_KV[cache_type], parallel
@@ -131,7 +146,7 @@ def evaluate():
                         if parallel <= 1:
                             # predictions = [model.translate(source) for source in sources]
                             predictions = [
-                                model.translate_v1(source, system_prompt=seperate)
+                                model.translate_v1(source, system_prompt=system_prompt)
                                 for source in sources
                             ]
                         else:
@@ -140,7 +155,7 @@ def evaluate():
                             ) as executor:
                                 translate = partial(
                                     model.translate_v1,
-                                    system_prompt=seperate,
+                                    system_prompt=system_prompt,
                                     prompt=PROMPTS[lang],
                                 )
                                 predictions = list(executor.map(translate, sources))
@@ -156,7 +171,7 @@ def evaluate():
                         score = (
                             f"| {HY_MT3_MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
                             f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
-                            f" {'system' if seperate else ' user '} |"
+                            f" {'system' if system_prompt else ' user '} |"
                             f" {lang} |"
                             # f" {parallel} |"
                             f" {minutes:02d}:{seconds:02d} |"
@@ -181,7 +196,7 @@ def evaluate2():
 
     for quant in ["1.8B", "7B"]:
         for lang in ["en", "zh"]:
-            for seperate in [False, True]:
+            for system_prompt in [False, True]:
                 with LlamaModel(
                     HY_MT3_MODEL_PATH[quant], TYPE_KV[cache_type], parallel
                 ) as model:
@@ -189,10 +204,16 @@ def evaluate2():
                     with ThreadPoolExecutor(max_workers=model.parallel) as executor:
                         translate = partial(
                             model.translate_v1,
-                            system_prompt=seperate,
-                            prompt=new_prompts[lang],
+                            system_prompt=system_prompt,
+                            prompt=(
+                                new_prompts[lang].strip()
+                                if system_prompt
+                                else new_prompts[lang]
+                            ),
                         )
-                        predictions = list(executor.map(translate, sources))
+                        predictions = list(
+                            tqdm(executor.map(translate, sources), total=len(sources))
+                        )
                     elapsed_time = time.perf_counter() - start_time
                     minutes, seconds = divmod(round(elapsed_time), 60)
                     if __debug__:
@@ -205,7 +226,7 @@ def evaluate2():
                     score = (
                         f"| {HY_MT3_MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
                         f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
-                        f" {'system' if seperate else ' user '} |"
+                        f" {'system' if system_prompt else ' user '} |"
                         f" {lang} |"
                         # f" {parallel} |"
                         f" {minutes:02d}:{seconds:02d} |"
@@ -222,21 +243,17 @@ def evaluate3():
 
     parallel = 8
     cache_type = "Q8_0"
-    new_prompts = {
-        "en": "Translate the following text into Chinese:\n",
-        "zh": "将以下文本翻译为中文：\n",
-    }
 
     quant = "7B"
     lang = "en"
-    seperate = False
+    system_prompt = False
     with LlamaModel(HY_MT3_MODEL_PATH[quant], TYPE_KV[cache_type], parallel) as model:
         start_time = time.perf_counter()
         with ThreadPoolExecutor(max_workers=model.parallel) as executor:
             translate = partial(
                 model.translate_v1,
-                system_prompt=seperate,
-                prompt=new_prompts[lang],
+                system_prompt=system_prompt,
+                prompt=SIMPLE_PROMPTS[lang],
             )
             predictions = list(executor.map(translate, sources))
         elapsed_time = time.perf_counter() - start_time
@@ -253,7 +270,7 @@ def evaluate3():
         score = (
             f"| {HY_MT3_MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
             f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
-            f" {'system' if seperate else ' user '} |"
+            f" {'system' if system_prompt else ' user '} |"
             f" {lang} |"
             # f" {parallel} |"
             f" {minutes:02d}:{seconds:02d} |"
@@ -269,13 +286,13 @@ def evaluate4():
 
     quant = "7B"
     lang = "en"
-    seperate = False
+    system_prompt = True
     with LlamaModel(HY_MT3_MODEL_PATH[quant], TYPE_KV[cache_type], parallel) as model:
         start_time = time.perf_counter()
         with ThreadPoolExecutor(max_workers=model.parallel) as executor:
             translate = partial(
                 model.translate_v1,
-                system_prompt=seperate,
+                system_prompt=system_prompt,
                 prompt=PROMPTS[lang],
             )
             predictions = list(executor.map(translate, sources))
@@ -293,7 +310,7 @@ def evaluate4():
         score = (
             f"| {HY_MT3_MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
             f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
-            f" {'system' if seperate else ' user '} |"
+            f" {'system' if system_prompt else ' user '} |"
             f" {lang} |"
             # f" {parallel} |"
             f" {minutes:02d}:{seconds:02d} |"
@@ -301,8 +318,218 @@ def evaluate4():
         print(score)
 
 
+def evaluate5():
+    sources, targets = load_wmt24pp()
+    eng_scores = ""
+
+    # parallel = 8
+    cache_type = "F16"
+
+    quant = "7B"
+    lang = "en"
+    system_prompt = True
+    for parallel in [16, 8, 4, 1]:
+        with LlamaModel(
+            HY_MT3_MODEL_PATH[quant], TYPE_KV[cache_type], parallel
+        ) as model:
+            start_time = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=model.parallel) as executor:
+                translate = partial(
+                    model.translate_v1,
+                    system_prompt=system_prompt,
+                    prompt=PROMPTS[lang],
+                )
+                predictions = list(
+                    tqdm(executor.map(translate, sources), total=len(sources))
+                )
+            elapsed_time = time.perf_counter() - start_time
+            minutes, seconds = divmod(round(elapsed_time), 60)
+
+            bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
+            chrf_score = corpus_chrf(predictions, targets, word_order=2)
+            score = (
+                f"| {HY_MT3_MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
+                f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
+                f" {'system' if system_prompt else ' user '} |"
+                f" {lang} |"
+                f" {parallel:>2d} |"
+                f" {minutes:02d}:{seconds:02d} |"
+            )
+            print(score)
+            eng_scores += f"{score}\n"
+
+    print("\nTranslate from English to Chinese:")
+    print(eng_scores)
+
+
+def evaluate6():
+    sources, targets = load_wmt24pp()
+
+    parallel = 16
+    cache_type = "F16"
+
+    quant = "7B"
+    lang = "en"
+    system_prompt = True
+    with LlamaModel(HY_MT3_MODEL_PATH[quant], TYPE_KV[cache_type], parallel) as model:
+        start_time = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=model.parallel) as executor:
+            translate = partial(
+                model.translate_v1,
+                system_prompt=system_prompt,
+                prompt=PROMPTS[lang].strip(),
+            )
+            predictions = list(
+                tqdm(executor.map(translate, sources), total=len(sources))
+            )
+        elapsed_time = time.perf_counter() - start_time
+        minutes, seconds = divmod(round(elapsed_time), 60)
+
+        bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
+        chrf_score = corpus_chrf(predictions, targets, word_order=2)
+        score = (
+            f"| {HY_MT3_MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
+            f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
+            f" {'system' if system_prompt else ' user '} |"
+            f" {lang} |"
+            # f" {parallel} |"
+            f" {minutes:02d}:{seconds:02d} |"
+        )
+        print(score)
+
+
+def evaluate_server(
+    model,
+    base_url,
+    parallel,
+    temperature=omit,
+    frequency_penalty=omit,
+    repetition_penalty=1.0,
+    system_prompt=PROMPTS["zh"],
+    max_tokens=omit,
+    top_p=omit,
+    presence_penalty=omit,
+):
+    sources, targets = load_wmt24pp()
+    predictions = [None] * len(sources)
+
+    def get_client():
+        if not hasattr(_local, "client"):
+            _local.client = OpenAI(
+                base_url=base_url,
+                api_key="EMPTY",
+                timeout=300.0,
+            )
+        return _local.client
+
+    def translate(args):
+        idx, source = args
+        client = get_client()  # 线程内复用
+        response = client.chat.completions.create(
+            model=model,
+            messages=[
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": source},
+            ],
+            temperature=temperature,
+            frequency_penalty=frequency_penalty,
+            seed=42,
+            extra_body={
+                "chat_template_kwargs": {"enable_thinking": False},
+                "repetition_penalty": repetition_penalty,
+            },
+            max_tokens=max_tokens,
+            top_p=top_p,
+            presence_penalty=presence_penalty,
+        )
+        return idx, response.choices[0].message.content
+
+    try:
+        with ThreadPoolExecutor(max_workers=parallel) as executor:
+            start_time = time.perf_counter()
+            # executor.map 保证按输入顺序产出，进度条可用
+            for idx, pred in tqdm(
+                executor.map(translate, enumerate(sources)),
+                total=len(sources),
+            ):
+                predictions[idx] = pred
+                if __debug__:
+                    print(f"{idx}:")
+                    print(sources[idx])
+                    print(pred)
+                    print(targets[idx])
+                    print()
+            elapsed_time = time.perf_counter() - start_time
+            minutes, seconds = divmod(round(elapsed_time), 60)
+    except KeyboardInterrupt:
+        print("\nInterrupted! Calculating scores on available predictions...")
+    finally:
+        valid = [(p, t) for p, t in zip(predictions, targets) if p is not None]
+        if not valid:
+            print("No predictions to score.")
+            sys.exit(1)
+        preds, tgts = zip(*valid)
+
+        bleu_score = corpus_bleu(preds, tgts, tokenize="zh")
+        chrf_score = corpus_chrf(preds, tgts, word_order=2)
+        score = (
+            f"| {model}\t| {bleu_score.score:.2f} | {chrf_score.score:.2f} |"
+            f"  {minutes:02d}:{seconds:02d} |"
+        )
+        # print(score)
+
+    return score
+
+
+def evaluate7():
+    score = evaluate_server(
+        "hy-mt3-7b",
+        "http://localhost:1234/v1",
+        parallel=16,
+        system_prompt=PROMPTS["en"].strip(),
+    )
+    print(score)
+
+
+def evaluate8():
+    for prompts in [PROMPTS, SIMPLE_PROMPTS]:
+        for lang in ["en", "zh"]:
+            print(f"{'two' if prompts is PROMPTS else 'one'} {lang} prompt:")
+            score = evaluate_server(
+                "tencent/Hy-MT3-1.8B",
+                "http://localhost:8128/v1",
+                parallel=64,
+                system_prompt=prompts[lang].strip(),
+                top_p=0.6,
+            )
+            print(score)
+
+
+def evaluate9():
+    scores = ""
+    for top_p in [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95]:
+        for prompts in [PROMPTS, SIMPLE_PROMPTS]:
+            for lang in ["en", "zh"]:
+                score = evaluate_server(
+                    "tencent/Hy-MT3-1.8B",
+                    "http://localhost:8128/v1",
+                    parallel=64,
+                    system_prompt=prompts[lang].strip(),
+                    top_p=top_p,
+                )
+                score += f" | | {lang}{'(1)' if prompts is SIMPLE_PROMPTS else ''} | {top_p} |"
+                print(score)
+                scores += f"{score}\n"
+    print(scores)
+
+
 if __name__ == "__main__":
     # evaluate()
-    # evaluate2()
+    evaluate2()
     # evaluate3()
-    evaluate4()
+    # evaluate4()
+    # evaluate5()
+    # evaluate6()
+    # evaluate7()
+    # evaluate8()
+    # evaluate9()

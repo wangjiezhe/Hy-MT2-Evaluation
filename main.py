@@ -253,8 +253,9 @@ def evaluate5_llama():
     # cache_type = "F16"
     # use_system = True
     prompt = (
-        "Translate the following text into Chinese. "
-        "Note that you should **only output the translated result without any additional explanation**:\n"
+        # "Translate the following text into Chinese. "
+        # "Note that you should **only output the translated result without any additional explanation**:\n"
+        "将以下文本翻译为中文："
     )
 
     for use_system in [False, True]:
