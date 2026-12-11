@@ -222,16 +222,16 @@ def evaluate4_llama():
     sources, targets = load_wmt24pp()
     predictions = []
 
-    client = OpenAI(base_url="http://localhost:1134/v1", api_key="EMPTY")
+    client = OpenAI(base_url="http://localhost:1234/v1", api_key="EMPTY")
 
     try:
         for source in tqdm(sources):
             response = client.chat.completions.create(
-                model="tencent/Hy-MT3-30B-A3B-GGUF",
+                model="hy-mt2-30b-a3b",
                 messages=[
-                    {"role": "user", "content": USER_PROMPT + source},
-                    # {"role": "system", "content": USER_PROMPT},
-                    # {"role": "user", "content": source},
+                    # {"role": "user", "content": ZH_PROMPT + source},
+                    {"role": "system", "content": ZH_PROMPT},
+                    {"role": "user", "content": source},
                 ],
             )
             prediction = response.choices[0].message.content
@@ -242,7 +242,10 @@ def evaluate4_llama():
         targets = targets[: len(predictions)]
         bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
         chrf_score = corpus_chrf(predictions, targets, word_order=2)
-        print(f"tencent/Hy-MT3-30B-A3B-GGUF\t{bleu_score}\t{chrf_score}")
+        print(
+            "| Hy-MT2-30B-A3B:Q4_K_M | q8_0 |"
+            f" {bleu_score.score:.2f} | {chrf_score.score:.2f} |"
+        )
 
 
 def evaluate5_llama():
@@ -293,5 +296,5 @@ if __name__ == "__main__":
     # evaluate2_llama()
     # evaluate3_llama()
     # evaluate_gemma4()
-    # evaluate4_llama()
-    evaluate5_llama()
+    evaluate4_llama()
+    # evaluate5_llama()

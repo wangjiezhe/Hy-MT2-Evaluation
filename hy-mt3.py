@@ -1,17 +1,13 @@
 import gc
-import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from functools import partial
+from functools import cache, partial
 
 import xllamacpp as xlc
 from datasets import load_dataset
 from openai import OpenAI, omit
 from sacrebleu import corpus_bleu, corpus_chrf
 from tqdm import tqdm
-
-_local = threading.local()
 
 LM_MODEL_PATH = "/mnt/c/Users/wangjiezhe/.lmstudio/models"
 
@@ -398,6 +394,11 @@ def evaluate6():
         print(score)
 
 
+@cache
+def _get_client(base_url: str) -> OpenAI:
+    return OpenAI(base_url=base_url, api_key="EMPTY", timeout=300.0)
+
+
 def evaluate_server(
     model,
     base_url,
@@ -413,18 +414,8 @@ def evaluate_server(
     sources, targets = load_wmt24pp()
     predictions = [None] * len(sources)
 
-    def get_client():
-        if not hasattr(_local, "client"):
-            _local.client = OpenAI(
-                base_url=base_url,
-                api_key="EMPTY",
-                timeout=300.0,
-            )
-        return _local.client
-
-    def translate(args):
-        idx, source = args
-        client = get_client()  # 线程内复用
+    def translate(source):
+        client = _get_client(base_url)
         response = client.chat.completions.create(
             model=model,
             messages=[
@@ -442,41 +433,21 @@ def evaluate_server(
             top_p=top_p,
             presence_penalty=presence_penalty,
         )
-        return idx, response.choices[0].message.content
+        return response.choices[0].message.content
 
-    try:
-        with ThreadPoolExecutor(max_workers=parallel) as executor:
-            start_time = time.perf_counter()
-            # executor.map 保证按输入顺序产出，进度条可用
-            for idx, pred in tqdm(
-                executor.map(translate, enumerate(sources)),
-                total=len(sources),
-            ):
-                predictions[idx] = pred
-                if __debug__:
-                    print(f"{idx}:")
-                    print(sources[idx])
-                    print(pred)
-                    print(targets[idx])
-                    print()
-            elapsed_time = time.perf_counter() - start_time
-            minutes, seconds = divmod(round(elapsed_time), 60)
-    except KeyboardInterrupt:
-        print("\nInterrupted! Calculating scores on available predictions...")
-    finally:
-        valid = [(p, t) for p, t in zip(predictions, targets) if p is not None]
-        if not valid:
-            print("No predictions to score.")
-            sys.exit(1)
-        preds, tgts = zip(*valid)
+    start_time = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=parallel) as executor:
+        predictions = list(tqdm(executor.map(translate, sources), total=len(sources)))
+    elapsed_time = time.perf_counter() - start_time
+    minutes, seconds = divmod(round(elapsed_time), 60)
 
-        bleu_score = corpus_bleu(preds, tgts, tokenize="zh")
-        chrf_score = corpus_chrf(preds, tgts, word_order=2)
-        score = (
-            f"| {model}\t| {bleu_score.score:.2f} | {chrf_score.score:.2f} |"
-            f"  {minutes:02d}:{seconds:02d} |"
-        )
-        # print(score)
+    bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
+    chrf_score = corpus_chrf(predictions, targets, word_order=2)
+    score = (
+        f"| {model}\t| {bleu_score.score:.2f} | {chrf_score.score:.2f} |"
+        f"  {minutes:02d}:{seconds:02d} |"
+    )
+    # print(score)
 
     return score
 
@@ -523,9 +494,100 @@ def evaluate9():
     print(scores)
 
 
+class LlamaModelMoE(LlamaModel):
+    def __init__(self, model_path):
+        super().__init__(model_path, TYPE_KV["Q8_0"], 8)
+
+    def __enter__(self):
+        params = xlc.CommonParams()
+
+        # Model path
+        params.model.path = self.model_path
+
+        # Context and prediction
+        params.n_ctx = 10240
+        params.n_parallel = self.parallel
+        params.flash_attn_type = xlc.llama_flash_attn_type.LLAMA_FLASH_ATTN_TYPE_ENABLED
+        params.kv_unified = True
+        params.cache_type_k = self.type_kv
+        params.cache_type_v = self.type_kv
+        params.load_mode = xlc.llama_load_mode.LLAMA_LOAD_MODE_MLOCK
+        params.n_gpu_layers = -2
+        params.ui = False
+        params.verbosity = 1
+        params.moe_cache_size = 4864
+        params.moe_cache_cpu_share = 0.8
+
+        # CPU threading
+        params.cpuparams.n_threads = 16
+
+        # Sampling parameters
+        params.sampling.temp = 0.7
+        params.sampling.top_k = -1
+        params.sampling.top_p = 1.0
+        params.sampling.penalty_repeat = 1.0
+        params.sampling.seed = 42
+
+        self.llm = xlc.Server(params)
+
+        return self
+
+
+def evaluate10():
+    sources, targets = load_wmt24pp()
+
+    cache_type = "Q8_0"
+    quant = "30B"
+    lang = "en"
+    system_prompt = True
+    with LlamaModelMoE(HY_MT2_MODEL_PATH[quant]) as model:
+        start_time = time.perf_counter()
+        with ThreadPoolExecutor(max_workers=model.parallel) as executor:
+            translate = partial(
+                model.translate_v1,
+                system_prompt=system_prompt,
+                prompt=PROMPTS[lang].strip(),
+            )
+            predictions = list(
+                tqdm(executor.map(translate, sources), total=len(sources))
+            )
+        elapsed_time = time.perf_counter() - start_time
+        minutes, seconds = divmod(round(elapsed_time), 60)
+
+        bleu_score = corpus_bleu(predictions, targets, tokenize="zh")
+        chrf_score = corpus_chrf(predictions, targets, word_order=2)
+        score = (
+            f"| {HY_MT2_MODEL_NAME[quant]}\t| {cache_type.lower()}\t|"
+            f" {bleu_score.score:.2f}\t| {chrf_score.score:.2f}\t|"
+            f" {'system' if system_prompt else ' user '} |"
+            f" {lang} |"
+            # f" {parallel} |"
+            f" {minutes:02d}:{seconds:02d} |"
+        )
+        print(score)
+
+
+def evaluate11():
+    scores = ""
+    for prompts in [PROMPTS, SIMPLE_PROMPTS]:
+        for lang in ["en", "zh"]:
+            score = evaluate_server(
+                "hy-mt2-30b-a3b",
+                "http://localhost:1234/v1",
+                parallel=8,
+                system_prompt=prompts[lang].strip(),
+            )
+            score += f" {lang}{'(1)' if prompts is SIMPLE_PROMPTS else ''} |"
+            print(score)
+            scores += f"{score}\n"
+
+    print()
+    print(scores)
+
+
 if __name__ == "__main__":
     # evaluate()
-    evaluate2()
+    # evaluate2()
     # evaluate3()
     # evaluate4()
     # evaluate5()
@@ -533,3 +595,5 @@ if __name__ == "__main__":
     # evaluate7()
     # evaluate8()
     # evaluate9()
+    # evaluate10()
+    evaluate11()
