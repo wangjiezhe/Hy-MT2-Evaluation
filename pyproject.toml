@@ -17,23 +17,26 @@ dependencies = [
 [dependency-groups]
 dev = ["ipykernel>=7.2.0", "ipython>=9.14.0", "ipywidgets>=8.1.8"]
 
+[tool.uv]
+managed = false
+
 [[tool.uv.index]]
 url = "https://pypi.tuna.tsinghua.edu.cn/simple"
 default = true
 
 [[tool.uv.index]]
-name = "llama-cpp-python-cu124"
-url = "https://abetlen.github.io/llama-cpp-python/whl/cu124"
+name = "llama-cpp-python-cu132"
+url = "https://abetlen.github.io/llama-cpp-python/whl/cu132"
 explicit = true
 
 [[tool.uv.index]]
-name = "xllamacpp-cu128"
-url = "https://xorbitsai.github.io/xllamacpp/whl/cu128"
+name = "xllamacpp-cu132"
+url = "https://xorbitsai.github.io/xllamacpp/whl/cu132"
 explicit = true
 
 [tool.uv.sources]
-llama-cpp-python = { index = "llama-cpp-python-cu124" }
-xllamacpp = { index = "xllamacpp-cu128" }
+llama-cpp-python = { index = "llama-cpp-python-cu132" }
+xllamacpp = { index = "xllamacpp-cu132" }
 
 [[tool.mypy.overrides]]
 module = ["datasets", "xllamacpp"]

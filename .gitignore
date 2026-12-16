@@ -20,3 +20,6 @@ wheels/
 
 # unrelated
 test.py
+
+# uv
+uv.lock
